@@ -61,7 +61,7 @@ AUTO = {"on": True}                # aktueller Modus, umschaltbar mit /auto an|a
 LEVEL_NAMES = {0: "1h", 1: "4h", 2: "Asia", 3: "London", 4: "NY", 5: "Vortag"}
 API = ["https://data-api.binance.vision/api/v3/klines", "https://api.binance.com/api/v3/klines"]
 TG_FILE = os.path.join(HERE, "telegram.json")   # {"token": "..."}  – bleibt nur auf deinem PC
-VERSION = "2.4"
+VERSION = "2.5"
 UPDATE_FILE = os.path.join(HERE, "update.json")  # {"repo": "github-name/lsr-bot", "branch": "main"}
 CODE_FILES = ["engine.py", "paperbot.py", "score_table.json"]
 SCORE_FILE = os.path.join(HERE, "score_table.json")
@@ -111,7 +111,7 @@ class Telegram:
                     self.cfg["chat_id"] = m["chat"]["id"]
                     json.dump(self.cfg, open(TG_FILE, "w", encoding="utf-8"))
                     self.send("✅ LSR Paper-Bot verbunden. Du bekommst hier Signale mit Ja/Nein-Knöpfen.\n"
-                              "Befehle: /status  /journal  /update  /hilfe")
+                              "Befehle: /stats  /status  /journal  /update  /hilfe")
                     log("Telegram verbunden.")
 
     def send(self, text, buttons=None):
@@ -179,6 +179,8 @@ class Telegram:
             STATE_REF["auto"] = AUTO["on"]
             self.send("🤖 Auto-Modus AN: Ich buche jedes BTC-Signal selbst aufs Papierkonto, ohne zu fragen."
                       if AUTO["on"] else "🙋 Auto-Modus AUS: Ich frage dich wieder bei jedem BTC-Signal.")
+        elif t.startswith("/stats"):
+            self.send(stats(load_journal()))
         elif t.startswith("/bericht"):
             self.send(weekly_report(load_journal()))
         elif t.startswith("/version"):
@@ -192,7 +194,7 @@ class Telegram:
             if RESTART["now"]:
                 self.restart()
         elif t.startswith("/hilfe") or t.startswith("/help"):
-            self.send("/status – Trefferquote und Papierkonto\n/journal – Trade-Liste als Datei\n"
+            self.send("/stats – Statistik: Trefferquote, R, Kontostand\n/status – Kurzüberblick\n/journal – Trade-Liste als Datei\n"
                       "/bericht – Auswertung mit Vorschlägen\n/auto an | /auto aus – selbst handeln oder fragen\n/version – installierte Version\n/update – neueste Version holen\n/rollback – vorherige Version")
 
     def restart(self):
@@ -598,6 +600,66 @@ def _line(name, rs):
     return f"{name}: {len(rs)} · {100 * w / len(rs):.0f}% Gew. · Ø {np.mean([float(r['r']) for r in rs]):+.2f}R"
 
 
+def stats(rows):
+    """/stats: Kennzahlen auf einen Blick. Keine Gewinn-Prozentzahl pro Trade, solange die Note nichts vorhersagt."""
+    done = [r for r in rows if r["status"] in ("TP", "SL", "BE") and r.get("r")]
+    taken = [r for r in done if (r.get("mode") or "live") == "live" and r["decision"] in TAKEN]
+    n_open = sum(1 for r in rows if r["status"] == "offen" and (r.get("mode") or "live") == "live")
+    bal = balance(rows)
+    L = [f"📈 Statistik (Bot {VERSION})",
+         f"Papierkonto: {bal:.2f} USDT ({100 * (bal / CFG['start_balance'] - 1):+.1f} % seit Start)",
+         f"Offene Trades: {n_open}"]
+    if not taken:
+        L.append("\nNoch keine abgeschlossenen Bot-Trades.")
+    else:
+        rs = [float(r["r"]) for r in taken]
+        w = sum(r["status"] == "TP" for r in taken); be = sum(r["status"] == "BE" for r in taken)
+        eq = np.cumsum(rs); dd = float(np.max(np.maximum.accumulate(np.concatenate([[0], eq]))[1:] - eq)) if rs else 0
+        streak = cur = 0
+        for x in rs:
+            cur = cur + 1 if x < 0 else 0; streak = max(streak, cur)
+        L += ["\nBTC-Trades des Bots:",
+              f"  Abgeschlossen: {len(taken)}",
+              f"  Gewinner (Ziel erreicht): {100 * w / len(taken):.0f} %",
+              f"  Einstand (±0): {100 * be / len(taken):.0f} %",
+              f"  Nicht verloren (Gewinn + Einstand): {100 * (w + be) / len(taken):.0f} %",
+              f"  Ø pro Trade: {np.mean(rs):+.2f}R · Summe: {sum(rs):+.1f}R",
+              f"  Größter Rückgang: {dd:.1f}R · längste Verlustserie: {streak}"]
+        week_ago = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=7)
+        rec = [r for r in taken if r.get("exit_time_utc") and pd.Timestamp(r["exit_time_utc"]) >= week_ago]
+        if rec:
+            L.append("  " + _line("Letzte 7 Tage", rec))
+        g = _grp([r for r in taken if r.get("killzone")], "killzone")
+        if g:
+            L.append("\nNach Uhrzeit (Killzone):")
+            L += ["  " + _line(k, v) for k, v in sorted(g.items(), key=lambda x: -len(x[1]))]
+    var_res = {}
+    for r in done:
+        if (r.get("symbol") or "BTCUSDT") != "BTCUSDT":
+            continue
+        try:
+            for k2, x in json.loads(r.get("varianten") or "{}").items():
+                if x not in ("offen", "?"):
+                    var_res.setdefault(k2, []).append(float(x))
+        except Exception:
+            pass
+    if var_res:
+        L.append("\nAusstiegs-Varianten (alle BTC-Signale):")
+        for k2 in EXIT_VARIANTS:
+            xs = var_res.get(k2, [])
+            if xs:
+                L.append(f"  {k2}: {len(xs)} · {100 * np.mean([x > 0 for x in xs]):.0f}% Gew. · Ø {np.mean(xs):+.2f}R")
+    sh = [r for r in done if r.get("mode") == "schatten"]
+    if sh:
+        L.append("\nSchatten (nur beobachtet, kein Geld):")
+        L += ["  " + _line(k, v) for k, v in sorted(_grp(sh, "reason").items())]
+    L += ["\nZum Vergleich, Backtest 2024–26: ca. 28 % Gewinner, ca. 49 % nicht verloren, Ø +0,19R pro Trade.",
+          "Eine Gewinn-Prozentzahl pro Trade zeige ich erst, wenn genug echte Daten beweisen, dass sie stimmt."]
+    if len(taken) < 30:
+        L.append(f"Hinweis: {len(taken)} Trades sind noch wenig, aussagekräftig wird es ab etwa 30–50.")
+    return "\n".join(L)
+
+
 def weekly_report(rows):
     """Auswertung aus dem Journal (live + Schatten). Ändert NICHTS am Bot – nur Vorschläge."""
     done = [r for r in rows if r["status"] in ("TP", "SL", "BE") and r.get("r")]
@@ -723,6 +785,7 @@ def main():
             signal(df, **over)
         summary(load_journal() if os.path.exists(JOURNAL) else [], quiet=True)
         weekly_report(load_journal() if os.path.exists(JOURNAL) else [])
+        stats(load_journal() if os.path.exists(JOURNAL) else [])
         assert json.load(open(SCORE_FILE, encoding="utf-8"))["table"], "score_table.json leer"
         print("SELFTEST OK", VERSION)
         return
