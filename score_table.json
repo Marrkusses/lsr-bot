@@ -1,0 +1,80 @@
+{
+ "version": 1,
+ "trained_on": "BTCUSDT 5m 2024-2025 (v3-Regeln)",
+ "mu": 0.0573,
+ "lo": -0.127,
+ "hi": 0.428,
+ "oos_check": "2026: kein messbarer Zusammenhang (Korrelation 0.01) - Note ist vorläufig",
+ "table": {
+  "Confluence: Breaker": {
+   "n": 92,
+   "avgR": 0.183,
+   "w": 0.095
+  },
+  "Confluence: Equilibrium": {
+   "n": 41,
+   "avgR": -0.2,
+   "w": -0.149
+  },
+  "Confluence: FVG": {
+   "n": 149,
+   "avgR": 0.188,
+   "w": 0.109
+  },
+  "Confluence: Order Block": {
+   "n": 49,
+   "avgR": -0.022,
+   "w": -0.049
+  },
+  "Confluences: 1": {
+   "n": 150,
+   "avgR": -0.022,
+   "w": -0.066
+  },
+  "Confluences: 2+": {
+   "n": 82,
+   "avgR": 0.202,
+   "w": 0.106
+  },
+  "Killzone: London": {
+   "n": 77,
+   "avgR": -0.018,
+   "w": -0.054
+  },
+  "Killzone: New York": {
+   "n": 155,
+   "avgR": 0.094,
+   "w": 0.031
+  },
+  "Level: Asia": {
+   "n": 127,
+   "avgR": 0.178,
+   "w": 0.098
+  },
+  "Level: London": {
+   "n": 117,
+   "avgR": 0.007,
+   "w": -0.04
+  },
+  "Level: NY": {
+   "n": 43,
+   "avgR": 0.375,
+   "w": 0.187
+  },
+  "Level: Vortag": {
+   "n": 15,
+   "avgR": 0.498,
+   "w": 0.147
+  },
+  "Richtung: Long": {
+   "n": 127,
+   "avgR": 0.01,
+   "w": -0.038
+  },
+  "Richtung: Short": {
+   "n": 105,
+   "avgR": 0.115,
+   "w": 0.044
+  }
+ }
+}
