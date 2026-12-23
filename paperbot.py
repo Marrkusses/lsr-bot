@@ -1,5 +1,5 @@
 """
-LSR Paper-Bot v2.6  –  Papertrading mit Bestätigung (kein echtes Geld, keine Börsen-Keys)
+LSR Paper-Bot v2.7  –  Papertrading mit Bestätigung (kein echtes Geld, keine Börsen-Keys)
 
 Was er macht:
   * Holt alle 5 Minuten die neuesten 5m-Kerzen von Binance (öffentliche Marktdaten).
@@ -64,7 +64,7 @@ AUTO = {"on": True}                # aktueller Modus, umschaltbar mit /auto an|a
 LEVEL_NAMES = {0: "1h", 1: "4h", 2: "Asia", 3: "London", 4: "NY", 5: "Vortag"}
 API = ["https://data-api.binance.vision/api/v3/klines", "https://api.binance.com/api/v3/klines"]
 TG_FILE = os.path.join(HERE, "telegram.json")   # {"token": "..."}  – bleibt nur auf deinem PC
-VERSION = "2.6"
+VERSION = "2.7"
 UPDATE_FILE = os.path.join(HERE, "update.json")  # {"repo": "github-name/lsr-bot", "branch": "main"}
 CODE_FILES = ["engine.py", "paperbot.py", "score_table.json"]
 SCORE_FILE = os.path.join(HERE, "score_table.json")
@@ -86,9 +86,53 @@ TREND = dict(
     risk_pct=0.05,        # klein, weil viele Trades gleichzeitig offen sind (größter Rückgang im Test: rund 430R)
     cost=0.001,           # Gebühren hin und zurück; Funding ist nicht enthalten
 )
+
+# ─────────────── Schutzregeln (gelten für beide Papierkonten getrennt) ───────────────
+# Bei einer Pause werden Signale weiter aufgezeichnet und bewertet, nur nicht aufs Konto gebucht.
+GUARD = dict(
+    on=True,
+    day_loss_pct=1.0,     # so viel % Verlust an einem Tag (deutsche Zeit) → Pause bis Mitternacht
+    dd_pct=10.0,          # so viel % unter dem Höchststand → Risiko pro Trade wird verkleinert ...
+    dd_factor=0.5,        # ... auf diesen Anteil, bis das Konto sich erholt hat
+)
+
+# ─────────────── Simulation (/simulation) ───────────────
+# Wochenergebnisse in R nach Gebühren aus dem Backtest (Dezember 2026). Ganze Wochen statt einzelner
+# Trades, weil Trades derselben Woche oft gemeinsam gewinnen oder verlieren.
+SIM = dict(paths=10000, weeks=52, min_trades=50, min_weeks=26)
+SIM_WEEKS_BTC = [float(x) for x in (      # BTC-Strategie, 2020 bis November 2026
+    "-2.1 -1.2 2.8 -1.2 -0.1 1.7 -2.5 1.9 -1.2 -0.2 0.9 -1.1 -2.2 -0.1 0 2.9 -1.2 -1 -2.1 -2.1 -1.1 -3.5 0.7 0.6 "
+    "5.7 -1.1 -2.6 -2.6 -1.6 -0.7 -1.2 -0.2 1.6 -3.3 0.5 -2.2 -0.4 -2.3 2.1 1.6 -3.6 -0.4 -1.1 1.8 -1 0 -1 -3.2 "
+    "-2.3 2.8 -2.2 -1.1 1.9 -2 2.7 1.9 -2.2 -1 -2.1 -2.1 0 0.8 1.9 -1 -1.1 -1.1 -1 -3.1 1.7 0 -1.1 4.8 "
+    "-2.1 -0.1 -2.1 5.9 4.1 -1.1 0 -2.2 -2.4 -1.1 4.6 -2.1 0 -2.3 -3.3 -1.1 2.9 2.9 -1.3 -2.3 -2.2 1.9 -1.1 -1.1 "
+    "-2.2 -2.3 -0.1 -3.4 1.9 -4.3 -1 0 -1.1 1.8 -1.2 -1 -1.2 1.9 -1.1 2.9 -2.1 -0.3 -0.4 -0.5 0 -0.4 -0.4 -3.6 "
+    "1.9 -4.4 1.9 -1.2 -0.3 -2.2 0.1 0 1.9 -2.1 2.9 3.8 2.8 -2.2 -2.3 -1.1 0 -0.2 -0.1 -2.1 -0.1 -3.3 -1.1 -2.1 "
+    "2.9 -4.7 2.6 3.1 1.7 -1.1 0 -1.3 -2.3 0.1 -0.1 0 0 0 -1.1 -2.1 3.1 -1.1 -1.2 -0.1 -0.2 5 0 -3.2 "
+    "-2.2 1.5 -1.9 -1.4 0 -1.1 -1.3 -0.1 -2.3 2.1 -1.5 -1.2 -5.8 -3.3 -1.3 0 0.2 -1.3 -0.6 5.8 0 -2.4 -1.1 -2.6 "
+    "0 -3 1.6 2.7 -3.8 0 1.8 -3.7 -1.2 -1.2 -1.2 -1.4 2.6 1.7 -3.7 -1.2 1.8 -1 0.7 -2.6 4.1 0.6 0.6 0 "
+    "0.6 -3.3 1.8 0 -1.2 0.5 3 5.6 0 -1.1 9.4 -1.3 0.6 -3.4 -4.4 2.9 -0.1 -1.2 2.8 3.4 5.7 0.6 -1.2 -0.1 "
+    "-0.1 -2.2 1.6 -3.4 -0.2 1.5 -2.4 0.5 -1.5 1.7 1.2 -0.8 2.9 -1 -1.2 0.5 -0.1 -3.5 -2.2 -1.1 -2.4 2.2 1.7 0 "
+    "-1.1 -0.1 -3.3 0 1.7 -2.1 -0.2 -3.3 -1.1 3.5 -1.2 1.7 4.8 0 1.5 -2.6 -1.8 -1.2 -1.6 1.6 1.4 5.6 -6.1 5.2 "
+    "-1.1 -1.2 2.6 -1.1 1.3 2.9 5.5 0 0 0 0 2.5 -2.3 4.7 -0.3 1.8 -2.3 5.8 3 0 -2.4 2.7 -0.3 1.5 "
+    "-0.1 2.6 4.1 -3 -2.3 4.2 -1.3 -1.2 5.8 1.8 1.6 1.9 0 2.8 -3.5 -1.2 -4.6 -0.2 3.9 -1.1 -2.2 0.5 1.6 0 "
+    "-1.2 2.9 -1.2 -1.1 -1.3 -0.2 -0.7 2.7 2.9 5 1.8 -4.6 0.3 -4.7 0 -1.1 -1.1 2.7 0.6 1.7 -1.2 -1.1 4.6 5 ").split()]
+SIM_WEEKS_TREND = [float(x) for x in (    # Trendfolge auf den 34 Coins, Februar 2021 bis November 2026
+    "1 14.7 14.9 -7.7 -17.7 7.2 -3.5 -3.8 34.6 37 28.9 -50.5 -4.4 30.3 -24.1 49.3 -18.3 -24.9 -3.1 -0.7 32.3 -21 -9.9 23.6 "
+    "-9.3 40.2 36.4 116.3 29.5 -24 41.4 -76.4 -15.4 14.7 -5.2 -6 -7.9 1.6 -28.6 4.6 -5.4 7.9 0.6 15.4 -3.3 9.4 14.1 -40.2 "
+    "19.3 -12.1 58.3 2.4 -9.1 -9.3 -0.1 2 -28.1 -10.1 1.8 90.2 53.1 -57.6 11.4 -20 28.7 12.3 49.7 10.8 1.6 -32.3 25.8 21 "
+    "-24.5 -8 -15.6 -29.6 30.6 -30.4 12 -0.7 21.7 27.4 -25.3 -25.4 -13.4 -12.9 -5.1 -23.9 16.9 -9.9 32 16.5 -34.1 6.2 -16.4 -5.5 "
+    "-20.6 28.7 11.1 4.9 27 177.2 53.5 49.7 -69.2 -23 -15.7 -20.8 22.1 9.6 -36.2 -20.6 -10 -13.4 20.8 -40.4 -9.7 5.3 23 -7.3 "
+    "-13.3 -31.5 78.4 -7.1 33.6 38.3 -36.3 -10.4 -13.4 -14.1 6.2 -6.9 64.9 6.5 -33.9 -6.3 -18 3.1 24.1 -50.4 5.5 2.3 76.2 99.2 "
+    "126.2 -70.7 -32.4 -13 63.2 -61.2 -14.6 -19.7 10.6 -36.1 -2 -3.5 -19.1 15.3 84.3 32.4 170 81.2 -51 -19.5 0.3 -33.5 37 -7.9 "
+    "-18.4 -7.2 -17.5 -31.5 37.4 -14.8 -16.4 20.4 34 -19.9 32.7 -14.6 37 -38.9 37.4 -7.7 -8.9 24.3 -26.5 -7.4 -24 -11.1 41.1 -65.3 "
+    "-4.7 5.6 -35.2 -1.9 38.8 70.9 250.9 107.3 172.6 -175.9 10 -9.7 -1.6 -43.5 -37.3 1.8 18.7 16.9 -19.6 -25.8 -18.4 35.9 -5 -21.2 "
+    "-2.3 36.1 -30.8 -6.4 31.2 -5.8 24.3 -47.2 -20.8 9.8 -9.4 -43.4 34.4 -29.5 -47.4 91.1 122.2 -51.7 -2.2 -1.1 -12.5 -24.2 -20.1 -3.6 "
+    "15.5 -27.5 17.2 3.3 29.7 10.3 9.3 -3.5 42.9 -23 25.6 -18.1 -23.4 -16.4 11.8 -6.7 0.9 -6.6 -40.3 20.9 58.6 30.1 -26.8 -4.2 "
+    "-48.4 -7.8 -13.5 -8.2 -1 -19.3 -30.8 -16.9 12.5 -25.4 51.8 -39 7 18.4 60.7 -10.4 -23.8 21.4 -7.1 -12.9 -14.1 -14.3 0 -10.2 "
+    "9.9 115.5 -47.5 41.6 -37.7 -2.1 54.8 -24.6 -27.9 10.8 -5.8 12.9 13.9 35.4 18.7 -3.8 ").split()]
 TREND_JOURNAL = os.path.join(HERE, "trend_journal.csv")
 TREND_FIELDS = ["id", "symbol", "signal_time_utc", "side", "entry", "sl", "risk_per_unit", "risk_usd", "status",
-                "exit_time_utc", "exit_price", "r_brutto", "kosten_r", "r", "pnl_usd", "letzter_kurs"]
+                "exit_time_utc", "exit_price", "r_brutto", "kosten_r", "r", "pnl_usd", "letzter_kurs", "konto"]
 
 
 def fmt(x):
@@ -195,6 +239,10 @@ class Telegram:
                 self.send("Noch keine Trades im Journal.")
             if os.path.exists(TREND_JOURNAL):
                 self.send_file(TREND_JOURNAL, "Trendfolge-Journal")
+        elif t.startswith("/simulation"):
+            self.send(simulation_report(load_journal(), load_trend()))
+        elif t.startswith("/schutz"):
+            self.send(guard_report(load_journal(), load_trend()))
         elif t.startswith("/trend"):
             self.send(trend_report(load_trend(), load_journal()))
         elif t.startswith("/auto"):
@@ -221,7 +269,7 @@ class Telegram:
             if RESTART["now"]:
                 self.restart()
         elif t.startswith("/hilfe") or t.startswith("/help"):
-            self.send("/stats – Statistik: Trefferquote, R, Kontostand\n/trend – Trendfolge und Vergleich mit deiner Strategie\n/status – Kurzüberblick\n/journal – Trade-Liste als Datei\n"
+            self.send("/stats – Statistik: Trefferquote, R, Kontostand\n/trend – Trendfolge und Vergleich mit deiner Strategie\n/simulation – 10.000 mögliche Kontoverläufe\n/schutz – Schutzregeln und ob gerade Pause ist\n/status – Kurzüberblick\n/journal – Trade-Liste als Datei\n"
                       "/bericht – Auswertung mit Vorschlägen\n/auto an | /auto aus – selbst handeln oder fragen\n/version – installierte Version\n/update – neueste Version holen\n/rollback – vorherige Version")
 
     def restart(self):
@@ -492,7 +540,7 @@ def update_open(rows, data):
                          exit_time_utc=str(ts), exit_price=fmt(px), r=f"{rr:.2f}",
                          pnl_usd=f"{rr * float(r['risk_usd']):.2f}" if r["decision"] in TAKEN else "0")
                 log(f"Trade {r['id']} {sym} ({r['side']}, {r['decision']}) beendet: {r['status']} {rr:+.2f}R")
-                if (r.get("mode") or "live") == "live" and (r["decision"] != "auto" or CFG["notify_trades"]):
+                if (r.get("mode") or "live") == "live" and (r["decision"] not in ("auto", "pause") or CFG["notify_trades"]):
                     how = {"angenommen": "dein Papertrade", "abgelehnt": "abgelehnt – wäre gewesen",
                            "keine Antwort": "keine Antwort – wäre gewesen"}.get(r["decision"], r["decision"])
                     notify(f"{'🟢' if rr > 0 else '🔴' if rr < 0 else '⚪'} Trade {r['id']} {sym} {r['side']} "
@@ -525,7 +573,7 @@ def summary(rows, quiet=False):
     lines = []
     live = [r for r in rows if (r.get("mode") or "live") == "live"]
     for dec, label in [("auto", "Automatisch vom Bot"), ("angenommen", "Angenommen"), ("abgelehnt", "Abgelehnt"),
-                       ("keine Antwort", "Keine Antwort (nur bewertet)")]:
+                       ("keine Antwort", "Keine Antwort (nur bewertet)"), ("pause", "Schutzpause (nur bewertet)")]:
         st = _stat([r for r in live if r["decision"] == dec])
         if st:
             lines.append(f"{label}: {st}")
@@ -548,7 +596,7 @@ def summary(rows, quiet=False):
 
 
 def add_row(rows, sym, mode, reason, sig, dec):
-    risk_usd = balance(rows) * CFG["risk_pct"] / 100 if mode == "live" else 0
+    risk_usd = balance(rows) * CFG["risk_pct"] / 100 * guard_lsr(rows)[1] if mode == "live" else 0
     rows.append(dict(id=len(rows) + 1, symbol=sym, mode=mode, reason=reason, signal_time_utc=sig["time"],
                      side=sig["side"], entry=fmt(sig["entry"]), sl=fmt(sig["sl"]), tp=fmt(sig["tp"]),
                      risk_usd=f"{risk_usd:.2f}", decision=dec, status="offen", exit_time_utc="",
@@ -588,7 +636,9 @@ def step(state):
         if sig and live:
             sig["symbol"] = sym
             log(f"SIGNAL {sym} {sig['side']} Entry {fmt(sig['entry'])} SL {fmt(sig['sl'])} TP {fmt(sig['tp'])}")
-            if AUTO["on"]:
+            if guard_lsr(rows)[0]:
+                dec = "pause"
+            elif AUTO["on"]:
                 dec = "auto"
                 if CFG["notify_trades"]:
                     notify(f"🤖 Auto-Papertrade {sym} {sig['side']} @ {fmt(sig['entry'])} (SL {fmt(sig['sl'])}, TP {fmt(sig['tp'])})")
@@ -701,12 +751,14 @@ def weekly_report(rows):
     acc = [r for r in live if r["decision"] == "angenommen"]
     dec = [r for r in live if r["decision"] == "abgelehnt"]
     nores = [r for r in live if r["decision"] == "keine Antwort"]
+    paused = [r for r in live if r["decision"] == "pause"]
     sh = [r for r in done if r.get("mode") == "schatten"]
     L.append("\nLive (BTC):")
     L += ["  " + _line("Automatisch vom Bot", autos)] if autos else []
     L += ["  " + _line("Angenommen", acc)] if acc else []
     L += ["  " + _line("Abgelehnt", dec)] if dec else []
     L += ["  " + _line("Keine Antwort (nur bewertet)", nores)] if nores else []
+    L += ["  " + _line("Schutzpause (nur bewertet)", paused)] if paused else []
     if live:
         L.append("  " + _line("Alle BTC-Signale zusammen", live))
     if sh:
@@ -782,6 +834,115 @@ def daily_report(rows, day):
     return "\n".join(L)
 
 
+# ─────────────── Schutzregeln ───────────────
+def guard(closed, start, now):
+    """closed: [(Zeitpunkt, Gewinn in USDT)]. Gibt (Pause?, Risiko-Faktor, Tagesergebnis %, Abstand zum Höchststand %)."""
+    now = pd.Timestamp(now).tz_convert("Europe/Berlin")
+    closed = sorted((pd.Timestamp(t).tz_convert("Europe/Berlin"), p) for t, p in closed)
+    eq = start + np.cumsum([0.0] + [p for t, p in closed if t <= now])
+    today = sum(p for t, p in closed if t <= now and t.date() == now.date())
+    day_pct = 100 * today / (eq[-1] - today)
+    dd_pct = 100 * (1 - eq[-1] / eq.max())
+    if not GUARD["on"]:
+        return False, 1.0, day_pct, dd_pct
+    return day_pct <= -GUARD["day_loss_pct"], GUARD["dd_factor"] if dd_pct >= GUARD["dd_pct"] else 1.0, day_pct, dd_pct
+
+
+def guard_lsr(rows, now=None):
+    return guard([(r["exit_time_utc"], float(r["pnl_usd"] or 0)) for r in rows
+                  if r["decision"] in TAKEN and r["exit_time_utc"]], CFG["start_balance"], now or pd.Timestamp.now(tz="UTC"))[:2]
+
+
+def guard_trend(rows, now=None):
+    return guard([(r["exit_time_utc"], float(r["pnl_usd"] or 0)) for r in rows
+                  if r["konto"] != "nein" and r["exit_time_utc"]], TREND["start_balance"], now or pd.Timestamp.now(tz="UTC"))[:2]
+
+
+def guard_notify(state):
+    """Meldet einmal, wenn eine Pause beginnt oder das Risiko verkleinert bzw. wieder normal wird."""
+    if not GUARD["on"]:
+        return
+    now = pd.Timestamp.now(tz="Europe/Berlin")
+    for name, (paused, factor) in [("BTC-Strategie", guard_lsr(load_journal()))] + \
+            ([("Trendfolge", guard_trend(load_trend()))] if TREND["on"] else []):
+        old = state.setdefault("guard", {}).setdefault(name, {"pause": "", "factor": 1.0})
+        if paused and old["pause"] != str(now.date()):
+            old["pause"] = str(now.date())
+            notify(f"🛑 {name}: Tagesverlust über {GUARD['day_loss_pct']:g} %. Pause bis Mitternacht. "
+                   "Neue Signale werden nur aufgezeichnet, nicht aufs Papierkonto gebucht.")
+        if factor != old["factor"]:
+            old["factor"] = factor
+            notify(f"🛡 {name}: Konto liegt mindestens {GUARD['dd_pct']:g} % unter dem Höchststand. Risiko pro Trade ist jetzt halbiert."
+                   if factor < 1 else f"✅ {name}: Konto hat sich erholt, wieder normales Risiko pro Trade.")
+
+
+def guard_report(rows, trows):
+    L = ["🛡 Schutzregeln (für beide Papierkonten getrennt)",
+         f"• Ab {GUARD['day_loss_pct']:g} % Verlust an einem Tag: Pause bis Mitternacht",
+         f"• Ab {GUARD['dd_pct']:g} % unter dem Höchststand: halbes Risiko pro Trade",
+         "In einer Pause zeichnet der Bot weiter auf, damit keine Daten fehlen."]
+    skipped = [float(r["r"]) for r in rows if r["decision"] == "pause" and r.get("r")]
+    tskipped = [float(r["r"]) for r in trows if r["konto"] == "nein" and r.get("r")]
+    for name, (paused, factor), sk in [("BTC-Strategie", guard_lsr(rows), skipped), ("Trendfolge", guard_trend(trows), tskipped)]:
+        L.append(f"\n{name}: " + ("🛑 Pause bis Mitternacht" if paused else "aktiv") +
+                 (", halbes Risiko" if factor < 1 else ", normales Risiko"))
+        if sk:
+            L.append(f"  In Pausen ausgelassen: {len(sk)} Trades, zusammen {sum(sk):+.1f}R")
+    return "\n".join(L)
+
+
+# ─────────────── Simulation ───────────────
+def simulate_paths(units, per_year, risk_pct, seed=None):
+    """10.000 mögliche Jahre: zufällig gezogene echte Zeiträume (Ergebnis in R) hintereinander."""
+    rng = np.random.default_rng(seed)
+    draws = rng.choice(np.asarray(units, float), size=(SIM["paths"], per_year))
+    eq = np.cumprod(np.maximum(1 + draws * risk_pct / 100, 0.0), axis=1)
+    peak = np.maximum.accumulate(np.concatenate([np.ones((len(eq), 1)), eq], axis=1), axis=1)[:, 1:]
+    return eq[:, -1] - 1, (1 - eq / peak).max(axis=1)
+
+
+def own_weeks(done, first, now):
+    """Wochensummen in R aus den eigenen Trades, oder None, solange es zu wenige sind."""
+    if len(done) < SIM["min_trades"]:
+        return None
+    n = int((now - first) / pd.Timedelta(days=7))
+    if n < SIM["min_weeks"]:
+        return None
+    w = np.zeros(n)
+    for t, r in done:
+        k = int((t - first) / pd.Timedelta(days=7))
+        if k < n:
+            w[k] += r
+    return w
+
+
+def simulation_report(rows, trows):
+    now = pd.Timestamp.now(tz="UTC")
+    a = [(pd.Timestamp(r["exit_time_utc"]), float(r["r"]) - TREND["cost"] * float(r["entry"]) / float(r["risk_per_unit"]))
+         for r in rows if (r.get("mode") or "live") == "live" and r["status"] in ("TP", "SL", "BE") and r.get("r")]
+    b = [(pd.Timestamp(r["exit_time_utc"]), float(r["r"])) for r in trows if r["status"] != "offen"]
+    L = [f"🎲 Simulation: {SIM['paths']:,} mögliche Jahre je Strategie".replace(",", ".")]
+    for name, done, all_rows, back, years, risk in [
+            ("Deine BTC-Strategie", a, rows, SIM_WEEKS_BTC, "2020–26", CFG["risk_pct"]),
+            ("Trendfolge", b, trows, SIM_WEEKS_TREND, "2021–26", TREND["risk_pct"])]:
+        first = min((pd.Timestamp(r["signal_time_utc"]) for r in all_rows), default=now)
+        own = own_weeks(done, first, now)
+        end, dd = simulate_paths(back if own is None else own, SIM["weeks"], risk)
+        q = lambda x, p: 100 * np.quantile(x, p)
+        L += [f"\n{name} ({risk:g} % Risiko pro Trade)",
+              f"  Grundlage: Backtest {years}, der Bot hat erst {len(done)} eigene Trades" if own is None
+              else f"  Grundlage: {len(done)} eigene Trades des Bots",
+              f"  Jahr endet im Plus: {100 * np.mean(end > 0):.0f} % der Verläufe",
+              f"  Mittlerer Verlauf: {q(end, .5):+.0f} %",
+              f"  Pech (schlechteste 5 %): {q(end, .05):+.0f} % oder weniger",
+              f"  Glück (beste 5 %): {q(end, .95):+.0f} % oder mehr",
+              f"  Größter Rückgang: meist um {q(dd, .5):.0f} %, mit Pech {q(dd, .95):.0f} % oder mehr"]
+    L += ["\nDas ist keine Vorhersage. Die Simulation mischt nur alte Wochen neu. War die Vergangenheit besonders "
+          "gut oder schlecht, ist es auch das Ergebnis. Bei der Trendfolge ist es eher zu optimistisch, weil sie "
+          "nach diesen Daten ausgesucht wurde. Schutzregeln sind nicht eingerechnet."]
+    return "\n".join(L)
+
+
 # ─────────────── Trendfolge ───────────────
 def load_trend():
     if not os.path.exists(TREND_JOURNAL):
@@ -806,7 +967,7 @@ def trend_close(r, status, when, price):
     e, risk = float(r["entry"]), float(r["risk_per_unit"])
     gross, cost = (price - e) * side / risk, TREND["cost"] * e / risk
     r.update(status=status, exit_time_utc=str(when), exit_price=f"{price:.10g}", r_brutto=f"{gross:.4f}",
-             kosten_r=f"{cost:.4f}", r=f"{gross - cost:.4f}", pnl_usd=f"{(gross - cost) * float(r['risk_usd']):.2f}",
+             kosten_r=f"{cost:.4f}", r=f"{gross - cost:.4f}", pnl_usd=f"{(gross - cost) * float(r['risk_usd']):.2f}" if r["konto"] != "nein" else "0",
              letzter_kurs=f"{price:.10g}")
 
 
@@ -837,10 +998,12 @@ def trend_process(rows, sym, df, last):
             trend_close(pos, "Trendwechsel", end, c[i]); pos = None
         if pos is None and str(end) not in seen and atr[i] > 0:
             risk = TREND["slATR"] * atr[i]
+            paused, factor = guard_trend(rows, end)
             pos = dict.fromkeys(TREND_FIELDS, "")
             pos.update(id=len(rows) + 1, symbol=sym, signal_time_utc=str(end), side="LONG" if side == 1 else "SHORT",
                        entry=f"{c[i]:.10g}", sl=f"{c[i] - side * risk:.10g}", risk_per_unit=f"{risk:.10g}",
-                       risk_usd=f"{trend_balance(rows) * TREND['risk_pct'] / 100:.4f}", status="offen")
+                       risk_usd=f"{trend_balance(rows) * TREND['risk_pct'] / 100 * factor:.4f}", status="offen",
+                       konto="nein" if paused else "ja")
             rows.append(pos); seen.add(str(end))
     if pos:
         pos["letzter_kurs"] = f"{c[-1]:.10g}"
@@ -915,7 +1078,7 @@ def trend_report(rows, lsr_rows):
     else:
         L.append("Noch nichts abgeschlossen. Der Bot wartet je Coin auf den nächsten Trendwechsel.")
     lsr = [r for r in lsr_rows if (r.get("mode") or "live") == "live" and r["status"] in ("TP", "SL", "BE")
-           and r["decision"] in TAKEN and r.get("r")]
+           and r["decision"] in TAKEN + ("pause",) and r.get("r")]
     L.append("\nVergleich nach Gebühren (Ø pro Trade):")
     if lsr:
         net = [float(r["r"]) - TREND["cost"] * float(r["entry"]) / float(r["risk_per_unit"]) for r in lsr]
@@ -977,6 +1140,8 @@ def main():
         trend_process(tr_rows, TREND["symbols"][0], t4, t4.index[0])
         assert tr_rows, "Trendfolge findet keine Signale"
         trend_line(tr_rows); trend_report(tr_rows, [])
+        jr = load_journal() if os.path.exists(JOURNAL) else []
+        guard_report(jr, tr_rows); simulation_report(jr, tr_rows)
         assert json.load(open(SCORE_FILE, encoding="utf-8"))["table"], "score_table.json leer"
         print("SELFTEST OK", VERSION)
         return
@@ -1007,6 +1172,7 @@ def main():
                     trend_step(state)
                 except Exception as e:
                     log(f"Trendfolge-Fehler: {e}")
+            guard_notify(state)
             if state.get("errors", 0) >= 3:
                 notify("✅ Läuft wieder normal.")
             state["errors"] = 0
