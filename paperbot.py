@@ -1,5 +1,5 @@
 """
-LSR Paper-Bot v2.1  –  Papertrading mit Bestätigung (kein echtes Geld, keine Börsen-Keys)
+LSR Paper-Bot v2.6  –  Papertrading mit Bestätigung (kein echtes Geld, keine Börsen-Keys)
 
 Was er macht:
   * Holt alle 5 Minuten die neuesten 5m-Kerzen von Binance (öffentliche Marktdaten).
@@ -11,6 +11,9 @@ Was er macht:
         nicht gut genug waren
     und verfolgt, wie sie ausgegangen wären. So lernen wir aus viel mehr Daten.
   * Alles landet in journal.csv (Spalten mode = live/schatten, reason = was gefehlt hat).
+
+  * TRENDFOLGE (ab v2.6): zweiter Papier-Test auf vielen Coins (4h-Kerzen, EMA 20/50) mit
+    eigenem Papierkonto und eigener Datei trend_journal.csv. Beeinflusst die BTC-Trades nicht.
 
 Handy (iPhone/Android): Signale mit Ja/Nein-Knöpfen über Telegram, siehe LIESMICH.md.
 
@@ -61,11 +64,31 @@ AUTO = {"on": True}                # aktueller Modus, umschaltbar mit /auto an|a
 LEVEL_NAMES = {0: "1h", 1: "4h", 2: "Asia", 3: "London", 4: "NY", 5: "Vortag"}
 API = ["https://data-api.binance.vision/api/v3/klines", "https://api.binance.com/api/v3/klines"]
 TG_FILE = os.path.join(HERE, "telegram.json")   # {"token": "..."}  – bleibt nur auf deinem PC
-VERSION = "2.5"
+VERSION = "2.6"
 UPDATE_FILE = os.path.join(HERE, "update.json")  # {"repo": "github-name/lsr-bot", "branch": "main"}
 CODE_FILES = ["engine.py", "paperbot.py", "score_table.json"]
 SCORE_FILE = os.path.join(HERE, "score_table.json")
 BACKUP_DIR = os.path.join(HERE, "backup")
+
+# ─────────────── Trendfolge: zweiter Papier-Test, unabhängig von der BTC-Strategie ───────────────
+# Regeln wie im 40-Coin-Vergleich vom Dezember 2026: EMA 20 kreuzt EMA 50 auf 4h-Kerzen → Einstieg,
+# Stop 3 ATR (fest), Ausstieg am Gegenkreuz. Steht hier und nicht in einer eigenen Datei, weil
+# ältere Bot-Versionen beim /update nur die Dateien aus CODE_FILES holen.
+TREND = dict(
+    on=True,
+    symbols=["BTCUSDT", "ETHUSDT", "XRPUSDT", "LINKUSDT", "LTCUSDT", "DOGEUSDT", "DOTUSDT",
+             "BCHUSDT", "XLMUSDT", "ADAUSDT", "UNIUSDT", "SUSHIUSDT", "YFIUSDT", "BNBUSDT",
+             "TRXUSDT", "CRVUSDT", "AAVEUSDT", "GRTUSDT", "1INCHUSDT", "ETCUSDT", "XTZUSDT",
+             "SOLUSDT", "VETUSDT", "IOSTUSDT", "AVAXUSDT", "ZECUSDT", "ATOMUSDT", "BANDUSDT",
+             "SNXUSDT", "THETAUSDT", "RSRUSDT", "NEOUSDT", "FILUSDT", "COMPUSDT"],
+    fast=20, slow=50, atrLen=14, slATR=3.0,
+    start_balance=10000.0,
+    risk_pct=0.05,        # klein, weil viele Trades gleichzeitig offen sind (größter Rückgang im Test: rund 430R)
+    cost=0.001,           # Gebühren hin und zurück; Funding ist nicht enthalten
+)
+TREND_JOURNAL = os.path.join(HERE, "trend_journal.csv")
+TREND_FIELDS = ["id", "symbol", "signal_time_utc", "side", "entry", "sl", "risk_per_unit", "risk_usd", "status",
+                "exit_time_utc", "exit_price", "r_brutto", "kosten_r", "r", "pnl_usd", "letzter_kurs"]
 
 
 def fmt(x):
@@ -111,7 +134,7 @@ class Telegram:
                     self.cfg["chat_id"] = m["chat"]["id"]
                     json.dump(self.cfg, open(TG_FILE, "w", encoding="utf-8"))
                     self.send("✅ LSR Paper-Bot verbunden. Du bekommst hier Signale mit Ja/Nein-Knöpfen.\n"
-                              "Befehle: /stats  /status  /journal  /update  /hilfe")
+                              "Befehle: /stats  /trend  /status  /journal  /update  /hilfe")
                     log("Telegram verbunden.")
 
     def send(self, text, buttons=None):
@@ -170,6 +193,10 @@ class Telegram:
                 self.send_file(JOURNAL, "Journal – leite es an Claude weiter, um die Strategie zu verbessern")
             else:
                 self.send("Noch keine Trades im Journal.")
+            if os.path.exists(TREND_JOURNAL):
+                self.send_file(TREND_JOURNAL, "Trendfolge-Journal")
+        elif t.startswith("/trend"):
+            self.send(trend_report(load_trend(), load_journal()))
         elif t.startswith("/auto"):
             arg = t.split()[1].lower() if len(t.split()) > 1 else ""
             if arg in ("an", "on", "ein"):
@@ -180,7 +207,7 @@ class Telegram:
             self.send("🤖 Auto-Modus AN: Ich buche jedes BTC-Signal selbst aufs Papierkonto, ohne zu fragen."
                       if AUTO["on"] else "🙋 Auto-Modus AUS: Ich frage dich wieder bei jedem BTC-Signal.")
         elif t.startswith("/stats"):
-            self.send(stats(load_journal()))
+            self.send(stats(load_journal()) + ("\n\n" + trend_line(load_trend()) + "\nMehr dazu: /trend" if TREND["on"] else ""))
         elif t.startswith("/bericht"):
             self.send(weekly_report(load_journal()))
         elif t.startswith("/version"):
@@ -194,7 +221,7 @@ class Telegram:
             if RESTART["now"]:
                 self.restart()
         elif t.startswith("/hilfe") or t.startswith("/help"):
-            self.send("/stats – Statistik: Trefferquote, R, Kontostand\n/status – Kurzüberblick\n/journal – Trade-Liste als Datei\n"
+            self.send("/stats – Statistik: Trefferquote, R, Kontostand\n/trend – Trendfolge und Vergleich mit deiner Strategie\n/status – Kurzüberblick\n/journal – Trade-Liste als Datei\n"
                       "/bericht – Auswertung mit Vorschlägen\n/auto an | /auto aus – selbst handeln oder fragen\n/version – installierte Version\n/update – neueste Version holen\n/rollback – vorherige Version")
 
     def restart(self):
@@ -272,10 +299,10 @@ def log(msg):
     print(f"[{dt.datetime.now():%Y-%m-%d %H:%M:%S}] {msg}", flush=True)
 
 
-def fetch(symbol, bars=2000):
+def fetch(symbol, bars=2000, interval="5m"):
     out, end = [], None
     while len(out) < bars:
-        q = f"?symbol={symbol}&interval=5m&limit=1000" + (f"&endTime={end}" if end else "")
+        q = f"?symbol={symbol}&interval={interval}&limit=1000" + (f"&endTime={end}" if end else "")
         last_err = None
         for base in API:
             try:
@@ -653,7 +680,8 @@ def stats(rows):
     if sh:
         L.append("\nSchatten (nur beobachtet, kein Geld):")
         L += ["  " + _line(k, v) for k, v in sorted(_grp(sh, "reason").items())]
-    L += ["\nZum Vergleich, Backtest 2024–26: ca. 28 % Gewinner, ca. 49 % nicht verloren, Ø +0,19R pro Trade.",
+    L += ["\nZum Vergleich, Backtest BTC: 2024–26 im Plus (Ø etwa +0,2R pro Trade), 2020–23 mit denselben Regeln "
+          "jedes Jahr im Minus. Die Strategie ist also nicht bewiesen.",
           "Eine Gewinn-Prozentzahl pro Trade zeige ich erst, wenn genug echte Daten beweisen, dass sie stimmt."]
     if len(taken) < 30:
         L.append(f"Hinweis: {len(taken)} Trades sind noch wenig, aussagekräftig wird es ab etwa 30–50.")
@@ -754,12 +782,162 @@ def daily_report(rows, day):
     return "\n".join(L)
 
 
+# ─────────────── Trendfolge ───────────────
+def load_trend():
+    if not os.path.exists(TREND_JOURNAL):
+        return []
+    with open(TREND_JOURNAL, newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def save_trend(rows):
+    tmp = TREND_JOURNAL + ".tmp"
+    with open(tmp, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=TREND_FIELDS); w.writeheader(); w.writerows(rows)
+    os.replace(tmp, TREND_JOURNAL)
+
+
+def trend_balance(rows):
+    return TREND["start_balance"] + sum(float(r["pnl_usd"] or 0) for r in rows)
+
+
+def trend_close(r, status, when, price):
+    side = 1 if r["side"] == "LONG" else -1
+    e, risk = float(r["entry"]), float(r["risk_per_unit"])
+    gross, cost = (price - e) * side / risk, TREND["cost"] * e / risk
+    r.update(status=status, exit_time_utc=str(when), exit_price=f"{price:.10g}", r_brutto=f"{gross:.4f}",
+             kosten_r=f"{cost:.4f}", r=f"{gross - cost:.4f}", pnl_usd=f"{(gross - cost) * float(r['risk_usd']):.2f}",
+             letzter_kurs=f"{price:.10g}")
+
+
+def trend_process(rows, sym, df, last):
+    """Alle geschlossenen 4h-Kerzen nach `last` abarbeiten: zuerst Stop, dann Signal am Kerzenschluss.
+    Doppeltes Abarbeiten derselben Kerzen (z. B. nach einem Absturz) ändert nichts."""
+    c, h, l, o = (df[x].values for x in ("close", "high", "low", "open"))
+    ema = lambda n: pd.Series(c).ewm(span=n, adjust=False).mean().values
+    up = ema(TREND["fast"]) > ema(TREND["slow"])
+    pc = np.concatenate([[c[0]], c[:-1]])
+    tr = np.maximum(h - l, np.maximum(abs(h - pc), abs(l - pc)))
+    atr = pd.Series(tr).ewm(alpha=1 / TREND["atrLen"], adjust=False).mean().values
+    bar = pd.Timedelta(hours=4)
+    pos = next((r for r in rows if r["symbol"] == sym and r["status"] == "offen"), None)
+    seen = {r["signal_time_utc"] for r in rows if r["symbol"] == sym}
+    for i in range(max(200, int(df.index.searchsorted(last, side="right"))), len(c)):
+        end = df.index[i] + bar
+        if pos and df.index[i] >= pd.Timestamp(pos["signal_time_utc"]):
+            side, sl = (1 if pos["side"] == "LONG" else -1), float(pos["sl"])
+            if (o[i] - sl) * side <= 0:                       # Kurslücke über den Stop hinweg
+                trend_close(pos, "SL", df.index[i], o[i]); pos = None
+            elif (l[i] <= sl) if side == 1 else (h[i] >= sl):
+                trend_close(pos, "SL", end, sl); pos = None
+        if up[i] == up[i - 1]:
+            continue
+        side = 1 if up[i] else -1
+        if pos and pos["side"] != ("LONG" if side == 1 else "SHORT"):
+            trend_close(pos, "Trendwechsel", end, c[i]); pos = None
+        if pos is None and str(end) not in seen and atr[i] > 0:
+            risk = TREND["slATR"] * atr[i]
+            pos = dict.fromkeys(TREND_FIELDS, "")
+            pos.update(id=len(rows) + 1, symbol=sym, signal_time_utc=str(end), side="LONG" if side == 1 else "SHORT",
+                       entry=f"{c[i]:.10g}", sl=f"{c[i] - side * risk:.10g}", risk_per_unit=f"{risk:.10g}",
+                       risk_usd=f"{trend_balance(rows) * TREND['risk_pct'] / 100:.4f}", status="offen")
+            rows.append(pos); seen.add(str(end))
+    if pos:
+        pos["letzter_kurs"] = f"{c[-1]:.10g}"
+
+
+def trend_step(state):
+    """Nach jedem 4h-Schluss alle Coins prüfen. Coins ohne neue Daten werden stündlich erneut versucht."""
+    now = pd.Timestamp.now(tz="UTC")
+    want = now.floor("4h") - pd.Timedelta(hours=4)            # Beginn der letzten geschlossenen Kerze
+    last, retry = state.setdefault("trend_last", {}), state.setdefault("trend_retry", {})
+    due = [s for s in TREND["symbols"] if (s not in last or pd.Timestamp(last[s]) < want)
+           and retry.get(s, 0) <= time.time()]
+    if not due:
+        return
+    rows, new_last = load_trend(), {}
+    for sym in due:
+        try:
+            df = fetch(sym, 1000, "4h")
+            if len(df) < 250:
+                raise RuntimeError("zu wenige Kerzen")
+            newest = df.index[-1]
+            if sym in last:
+                trend_process(rows, sym, df, pd.Timestamp(last[sym]))
+            new_last[sym] = str(newest)                       # erster Start: nur merken, auf neues Kreuz warten
+            if newest < want:
+                retry[sym] = time.time() + 3600
+                if newest < now - pd.Timedelta(days=3):       # Coin wird nicht mehr gehandelt
+                    for r in rows:
+                        if r["symbol"] == sym and r["status"] == "offen":
+                            trend_close(r, "Handel beendet", newest, float(df.close.iloc[-1]))
+            else:
+                retry.pop(sym, None)
+        except Exception as e:
+            retry[sym] = time.time() + 3600
+            log(f"Trendfolge {sym}: {e}")
+    save_trend(rows)
+    last.update(new_last)                                     # erst nach dem Speichern weiterschalten
+    n_open = sum(r["status"] == "offen" for r in rows)
+    log(f"Trendfolge: {len(new_last)}/{len(due)} Coins geprüft, {n_open} Trades offen")
+
+
+def _open_r(r):
+    side = 1 if r["side"] == "LONG" else -1
+    return (float(r["letzter_kurs"] or r["entry"]) - float(r["entry"])) * side / float(r["risk_per_unit"])
+
+
+def trend_line(rows, day=None):
+    """Kurzfassung für /stats und Tagesbericht."""
+    op = [r for r in rows if r["status"] == "offen"]
+    done = [r for r in rows if r["status"] != "offen"]
+    if day is not None:
+        done = [r for r in done if pd.Timestamp(r["exit_time_utc"]).tz_convert("Europe/Berlin").date() == day]
+    txt = f"Trendfolge: {len(done)} abgeschlossen" + (" heute" if day is not None else "")
+    if done:
+        txt += f" ({sum(float(r['r']) for r in done):+.1f}R)"
+    return txt + f", {len(op)} offen ({sum(_open_r(r) for r in op):+.1f}R) · Konto {trend_balance(rows):.2f} USDT"
+
+
+def trend_report(rows, lsr_rows):
+    """/trend: Trendfolge im Detail und fairer Vergleich, beide nach Gebühren."""
+    done, op = [r for r in rows if r["status"] != "offen"], [r for r in rows if r["status"] == "offen"]
+    bal = trend_balance(rows)
+    L = [f"📈 Trendfolge ({len(TREND['symbols'])} Coins, nur Papiergeld)",
+         f"Eigenes Papierkonto: {bal:.2f} USDT ({100 * (bal / TREND['start_balance'] - 1):+.1f} %)",
+         f"Offen: {len(op)} Trades, zusammen {sum(_open_r(r) for r in op):+.1f}R"]
+    if done:
+        rs = [float(r["r"]) for r in done]
+        eq = np.cumsum([0.0] + rs)
+        L += [f"Abgeschlossen: {len(done)} · {100 * np.mean([x > 0 for x in rs]):.0f} % Gewinner",
+              f"Ø pro Trade: {np.mean(rs):+.2f}R · Summe: {sum(rs):+.1f}R",
+              f"Größter Rückgang: {float(np.max(np.maximum.accumulate(eq) - eq)):.1f}R"]
+    else:
+        L.append("Noch nichts abgeschlossen. Der Bot wartet je Coin auf den nächsten Trendwechsel.")
+    lsr = [r for r in lsr_rows if (r.get("mode") or "live") == "live" and r["status"] in ("TP", "SL", "BE")
+           and r["decision"] in TAKEN and r.get("r")]
+    L.append("\nVergleich nach Gebühren (Ø pro Trade):")
+    if lsr:
+        net = [float(r["r"]) - TREND["cost"] * float(r["entry"]) / float(r["risk_per_unit"]) for r in lsr]
+        L.append(f"  Deine Strategie (BTC): {np.mean(net):+.2f}R bei {len(net)} Trades")
+    else:
+        L.append("  Deine Strategie (BTC): noch keine abgeschlossenen Trades")
+    L.append(f"  Trendfolge: {np.mean([float(r['r']) for r in done]):+.2f}R bei {len(done)} Trades" if done
+             else "  Trendfolge: noch keine abgeschlossenen Trades")
+    L += ["\nWichtig: Verlierer werden schnell geschlossen, Gewinner laufen lange. Am Anfang sieht die Trendfolge "
+          "deshalb fast immer schlecht aus. Die Coins bewegen sich oft gemeinsam, darum braucht ein Urteil viele Monate.",
+          "Backtest 2024–26: 28 % Gewinner, Ø +0,14R, mit langen Verlustphasen. Nicht bewiesen."]
+    return "\n".join(L)
+
+
 def maybe_weekly(state):
     now = pd.Timestamp.now(tz="Europe/Berlin")
     day = now.date().isoformat()
     if now.hour >= 21 and state.get("last_daily") != day:
         state["last_daily"] = day
         rep = daily_report(load_journal(), now.date())
+        if TREND["on"]:
+            rep += "\n" + trend_line(load_trend(), now.date())
         if rep:
             log(rep); notify(rep)
     wk = f"{now.isocalendar().year}-{now.isocalendar().week}"
@@ -773,6 +951,13 @@ def maybe_weekly(state):
                 TG.send_file(JOURNAL, "Journal der Woche – einfach an Claude weiterleiten")
             except Exception as e:
                 log(f"Journal senden fehlgeschlagen: {e}")
+        if TREND["on"]:
+            notify(trend_report(load_trend(), load_journal()))
+            if TG and TG.on and os.path.exists(TREND_JOURNAL):
+                try:
+                    TG.send_file(TREND_JOURNAL, "Trendfolge-Journal der Woche – bitte auch an Claude weiterleiten")
+                except Exception as e:
+                    log(f"Trendfolge-Journal senden fehlgeschlagen: {e}")
     return state
 
 
@@ -786,6 +971,12 @@ def main():
         summary(load_journal() if os.path.exists(JOURNAL) else [], quiet=True)
         weekly_report(load_journal() if os.path.exists(JOURNAL) else [])
         stats(load_journal() if os.path.exists(JOURNAL) else [])
+        t4 = fetch(TREND["symbols"][0], 1000, "4h")
+        assert len(t4) > 250, "zu wenige 4h-Kerzen"
+        tr_rows = []
+        trend_process(tr_rows, TREND["symbols"][0], t4, t4.index[0])
+        assert tr_rows, "Trendfolge findet keine Signale"
+        trend_line(tr_rows); trend_report(tr_rows, [])
         assert json.load(open(SCORE_FILE, encoding="utf-8"))["table"], "score_table.json leer"
         print("SELFTEST OK", VERSION)
         return
@@ -805,11 +996,17 @@ def main():
     STATE_REF.clear(); STATE_REF.update(state)
     log("LSR Paper-Bot läuft. Fenster offen lassen. Beenden mit Strg+C.")
     notify(f"▶️ Paper-Bot {VERSION} gestartet ({'🤖 handelt selbst auf Papier' if AUTO['on'] else '🙋 fragt dich'}). Live: " + ", ".join(CFG["live_symbols"]) +
-           (" · Schattenmodus: " + ", ".join(CFG["shadow_symbols"]) + " + knappe BTC-Signale" if CFG["shadow"] else ""))
+           (" · Schattenmodus: " + ", ".join(CFG["shadow_symbols"]) + " + knappe BTC-Signale" if CFG["shadow"] else "") +
+           (f" · Trendfolge-Test: {len(TREND['symbols'])} Coins" if TREND["on"] else ""))
     summary(load_journal())
     while True:
         try:
             state = step(state)
+            if TREND["on"]:
+                try:                       # ein Fehler hier darf die BTC-Strategie nie stören
+                    trend_step(state)
+                except Exception as e:
+                    log(f"Trendfolge-Fehler: {e}")
             if state.get("errors", 0) >= 3:
                 notify("✅ Läuft wieder normal.")
             state["errors"] = 0
