@@ -1,5 +1,5 @@
 """
-LSR Paper-Bot v2.7  –  Papertrading mit Bestätigung (kein echtes Geld, keine Börsen-Keys)
+LSR Paper-Bot v2.8  –  Papertrading mit Bestätigung (kein echtes Geld, keine Börsen-Keys)
 
 Was er macht:
   * Holt alle 5 Minuten die neuesten 5m-Kerzen von Binance (öffentliche Marktdaten).
@@ -23,7 +23,7 @@ Updates: Telegram-Befehl /update holt die neueste Version aus deinem GitHub-Repo
 Starten:  python paperbot.py            (Live)
           python paperbot.py --test     (einmal prüfen, ob Daten + Logik laufen)
 """
-import csv, json, os, sys, time, datetime as dt, urllib.request
+import csv, heapq, json, os, sys, time, datetime as dt, urllib.request
 import numpy as np, pandas as pd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -64,7 +64,7 @@ AUTO = {"on": True}                # aktueller Modus, umschaltbar mit /auto an|a
 LEVEL_NAMES = {0: "1h", 1: "4h", 2: "Asia", 3: "London", 4: "NY", 5: "Vortag"}
 API = ["https://data-api.binance.vision/api/v3/klines", "https://api.binance.com/api/v3/klines"]
 TG_FILE = os.path.join(HERE, "telegram.json")   # {"token": "..."}  – bleibt nur auf deinem PC
-VERSION = "2.7"
+VERSION = "2.8"
 UPDATE_FILE = os.path.join(HERE, "update.json")  # {"repo": "github-name/lsr-bot", "branch": "main"}
 CODE_FILES = ["engine.py", "paperbot.py", "score_table.json"]
 SCORE_FILE = os.path.join(HERE, "score_table.json")
@@ -89,8 +89,10 @@ TREND = dict(
 
 # ─────────────── Schutzregeln (gelten für beide Papierkonten getrennt) ───────────────
 # Bei einer Pause werden Signale weiter aufgezeichnet und bewertet, nur nicht aufs Konto gebucht.
+# In der Lernphase aus (Markos Wunsch, 2026-12-23): Der Bot rechnet nur mit, was sie gebracht hätten.
+# VOR ECHTEM GELD WIEDER EINSCHALTEN. Umschalten mit /schutz an|aus (gespeichert in state.json).
 GUARD = dict(
-    on=True,
+    on=False,
     day_loss_pct=1.0,     # so viel % Verlust an einem Tag (deutsche Zeit) → Pause bis Mitternacht
     dd_pct=10.0,          # so viel % unter dem Höchststand → Risiko pro Trade wird verkleinert ...
     dd_factor=0.5,        # ... auf diesen Anteil, bis das Konto sich erholt hat
@@ -242,6 +244,11 @@ class Telegram:
         elif t.startswith("/simulation"):
             self.send(simulation_report(load_journal(), load_trend()))
         elif t.startswith("/schutz"):
+            arg = t.split()[1].lower() if len(t.split()) > 1 else ""
+            if arg in ("an", "on", "ein"):
+                GUARD["on"] = True
+            elif arg in ("aus", "off"):
+                GUARD["on"] = False
             self.send(guard_report(load_journal(), load_trend()))
         elif t.startswith("/trend"):
             self.send(trend_report(load_trend(), load_journal()))
@@ -269,7 +276,7 @@ class Telegram:
             if RESTART["now"]:
                 self.restart()
         elif t.startswith("/hilfe") or t.startswith("/help"):
-            self.send("/stats – Statistik: Trefferquote, R, Kontostand\n/trend – Trendfolge und Vergleich mit deiner Strategie\n/simulation – 10.000 mögliche Kontoverläufe\n/schutz – Schutzregeln und ob gerade Pause ist\n/status – Kurzüberblick\n/journal – Trade-Liste als Datei\n"
+            self.send("/stats – Statistik: Trefferquote, R, Kontostand\n/trend – Trendfolge und Vergleich mit deiner Strategie\n/simulation – 10.000 mögliche Kontoverläufe\n/schutz – Schutzregeln, /schutz an | /schutz aus zum Umschalten\n/status – Kurzüberblick\n/journal – Trade-Liste als Datei\n"
                       "/bericht – Auswertung mit Vorschlägen\n/auto an | /auto aus – selbst handeln oder fragen\n/version – installierte Version\n/update – neueste Version holen\n/rollback – vorherige Version")
 
     def restart(self):
@@ -861,6 +868,7 @@ def guard_trend(rows, now=None):
 def guard_notify(state):
     """Meldet einmal, wenn eine Pause beginnt oder das Risiko verkleinert bzw. wieder normal wird."""
     if not GUARD["on"]:
+        state.pop("guard", None)
         return
     now = pd.Timestamp.now(tz="Europe/Berlin")
     for name, (paused, factor) in [("BTC-Strategie", guard_lsr(load_journal()))] + \
@@ -876,18 +884,59 @@ def guard_notify(state):
                    if factor < 1 else f"✅ {name}: Konto hat sich erholt, wieder normales Risiko pro Trade.")
 
 
+def guard_replay(trades, start, risk_pct, use):
+    """Papierkonto aus allen Trades neu berechnet, mit (use=True) oder ohne Schutzregeln.
+    trades: [(Einstieg, Ausstieg, R)]. Gibt (Endstand, größter Rückgang %, ausgelassen, verkleinert) zurück."""
+    bal = peak = start
+    worst, day, day_pnl, skipped, reduced, running = 0.0, None, 0.0, 0, 0, []
+
+    def settle(until):
+        nonlocal bal, peak, worst, day, day_pnl
+        while running and (until is None or running[0][0] <= until):
+            t, _, pnl = heapq.heappop(running)
+            if t.date() != day:
+                day, day_pnl = t.date(), 0.0
+            bal += pnl; day_pnl += pnl; peak = max(peak, bal)
+            worst = max(worst, 100 * (1 - bal / peak))
+
+    berlin = lambda t: pd.Timestamp(t).tz_convert("Europe/Berlin")
+    for k, (t_in, t_out, r) in enumerate(sorted((berlin(x), berlin(y), r) for x, y, r in trades)):
+        settle(t_in)
+        today = day_pnl if day == t_in.date() else 0.0
+        factor = 1.0
+        if use and 100 * today / (bal - today) <= -GUARD["day_loss_pct"]:
+            skipped += 1
+            continue
+        if use and 100 * (1 - bal / peak) >= GUARD["dd_pct"]:
+            factor = GUARD["dd_factor"]; reduced += 1
+        heapq.heappush(running, (t_out, k, r * bal * risk_pct / 100 * factor))
+    settle(None)
+    return bal, worst, skipped, reduced
+
+
 def guard_report(rows, trows):
-    L = ["🛡 Schutzregeln (für beide Papierkonten getrennt)",
+    L = [f"🛡 Schutzregeln: {'AN' if GUARD['on'] else 'AUS (Lernphase, nur Papiergeld)'}",
          f"• Ab {GUARD['day_loss_pct']:g} % Verlust an einem Tag: Pause bis Mitternacht",
-         f"• Ab {GUARD['dd_pct']:g} % unter dem Höchststand: halbes Risiko pro Trade",
-         "In einer Pause zeichnet der Bot weiter auf, damit keine Daten fehlen."]
-    skipped = [float(r["r"]) for r in rows if r["decision"] == "pause" and r.get("r")]
-    tskipped = [float(r["r"]) for r in trows if r["konto"] == "nein" and r.get("r")]
-    for name, (paused, factor), sk in [("BTC-Strategie", guard_lsr(rows), skipped), ("Trendfolge", guard_trend(trows), tskipped)]:
-        L.append(f"\n{name}: " + ("🛑 Pause bis Mitternacht" if paused else "aktiv") +
-                 (", halbes Risiko" if factor < 1 else ", normales Risiko"))
-        if sk:
-            L.append(f"  In Pausen ausgelassen: {len(sk)} Trades, zusammen {sum(sk):+.1f}R")
+         f"• Ab {GUARD['dd_pct']:g} % unter dem Höchststand: halbes Risiko pro Trade"]
+    a = [(r["signal_time_utc"], r["exit_time_utc"], float(r["r"])) for r in rows
+         if (r.get("mode") or "live") == "live" and r["decision"] in TAKEN + ("pause",) and r["exit_time_utc"] and r.get("r")]
+    b = [(r["signal_time_utc"], r["exit_time_utc"], float(r["r"])) for r in trows if r["exit_time_utc"] and r.get("r")]
+    for name, tr, start, risk, (paused, factor) in [
+            ("BTC-Strategie", a, CFG["start_balance"], CFG["risk_pct"], guard_lsr(rows)),
+            ("Trendfolge", b, TREND["start_balance"], TREND["risk_pct"], guard_trend(trows))]:
+        L.append(f"\n{name}:")
+        if GUARD["on"]:
+            L.append("  Gerade: " + ("🛑 Pause bis Mitternacht" if paused else "keine Pause") +
+                     (", halbes Risiko" if factor < 1 else ", normales Risiko"))
+        if not tr:
+            L.append("  Noch keine abgeschlossenen Trades")
+            continue
+        for label, use in [("Ohne Regeln", False), ("Mit Regeln", True)]:
+            bal, worst, skipped, reduced = guard_replay(tr, start, risk, use)
+            L.append(f"  {label}: {bal:.2f} USDT, größter Rückgang {worst:.1f} %" +
+                     (f" ({skipped} Trades ausgelassen, {reduced} mit halbem Risiko)" if use else ""))
+    L += ["\nBeides ist aus allen abgeschlossenen Trades nachgerechnet, egal ob die Regeln an oder aus sind.",
+          "Umschalten: /schutz an oder /schutz aus. Vor echtem Geld gehören die Regeln wieder an."]
     return "\n".join(L)
 
 
@@ -1158,6 +1207,7 @@ def main():
         log("Telegram nicht eingerichtet – Signale kommen als Popup am PC (siehe LIESMICH.md)")
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
     AUTO["on"] = state.get("auto", CFG["auto_trade"])
+    GUARD["on"] = state.get("schutz", GUARD["on"])
     STATE_REF.clear(); STATE_REF.update(state)
     log("LSR Paper-Bot läuft. Fenster offen lassen. Beenden mit Strg+C.")
     notify(f"▶️ Paper-Bot {VERSION} gestartet ({'🤖 handelt selbst auf Papier' if AUTO['on'] else '🙋 fragt dich'}). Live: " + ", ".join(CFG["live_symbols"]) +
@@ -1178,6 +1228,7 @@ def main():
             state["errors"] = 0
             state = maybe_weekly(state)
             state["auto"] = AUTO["on"]
+            state["schutz"] = GUARD["on"]
             json.dump(state, open(STATE, "w"))
         except KeyboardInterrupt:
             raise
