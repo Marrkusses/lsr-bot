@@ -1,5 +1,5 @@
 """
-LSR Paper-Bot v2.8  –  Papertrading mit Bestätigung (kein echtes Geld, keine Börsen-Keys)
+LSR Paper-Bot v2.9  –  Papertrading mit Bestätigung (kein echtes Geld, keine Börsen-Keys)
 
 Was er macht:
   * Holt alle 5 Minuten die neuesten 5m-Kerzen von Binance (öffentliche Marktdaten).
@@ -64,7 +64,7 @@ AUTO = {"on": True}                # aktueller Modus, umschaltbar mit /auto an|a
 LEVEL_NAMES = {0: "1h", 1: "4h", 2: "Asia", 3: "London", 4: "NY", 5: "Vortag"}
 API = ["https://data-api.binance.vision/api/v3/klines", "https://api.binance.com/api/v3/klines"]
 TG_FILE = os.path.join(HERE, "telegram.json")   # {"token": "..."}  – bleibt nur auf deinem PC
-VERSION = "2.8"
+VERSION = "2.9"
 UPDATE_FILE = os.path.join(HERE, "update.json")  # {"repo": "github-name/lsr-bot", "branch": "main"}
 CODE_FILES = ["engine.py", "paperbot.py", "score_table.json"]
 SCORE_FILE = os.path.join(HERE, "score_table.json")
@@ -519,9 +519,21 @@ def update_variants(r, after):
     r["varianten"] = json.dumps(v)
 
 
+def reopen_old_be(r, df):
+    """Bis v2.8 galt der Einstands-Stop rückwirkend und konnte Trades zu früh als BE beenden. Solche
+    Zeilen (be_moved nur "ja", ohne Zeitpunkt) werden neu bewertet, solange die Kerzen noch da sind."""
+    if r["be_moved"] != "ja" or r["status"] not in ("BE", "offen") or df is None \
+            or df.index[0] > pd.Timestamp(r["signal_time_utc"]):
+        return
+    side = 1 if r["side"] == "LONG" else -1
+    r.update(status="offen", exit_time_utc="", exit_price="", r="", pnl_usd="", be_moved="nein",
+             sl=fmt(float(r["entry"]) - side * float(r["risk_per_unit"])))
+
+
 def update_open(rows, data):
     """Offene Trades (live, abgelehnt und Schatten) gegen die neuen Kerzen prüfen."""
     for r in rows:
+        reopen_old_be(r, data.get(r.get("symbol") or "BTCUSDT"))
         if r["status"] != "offen":
             if '"offen"' in (r.get("varianten") or "") or (r["status"] in ("TP", "SL", "BE") and not r.get("varianten")):
                 df = data.get(r.get("symbol") or "BTCUSDT")
@@ -537,13 +549,16 @@ def update_open(rows, data):
         orig_risk = float(r["risk_per_unit"])
         after = df[df.index > pd.Timestamp(r["signal_time_utc"])]
         update_variants(r, after)
+        moved = r["be_moved"].startswith("ja")
+        if moved and len(r["be_moved"]) > 3:   # "ja <Zeit>": Der Einstands-Stop gilt erst für Kerzen danach
+            after = after[after.index > pd.Timestamp(r["be_moved"][3:])]
         for ts, k in after.iterrows():
             hit_sl = k.low <= sl if side == 1 else k.high >= sl
             hit_tp = k.high >= tp if side == 1 else k.low <= tp
             if hit_sl or hit_tp:
                 px = sl if hit_sl else tp
                 rr = (px - e) * side / orig_risk
-                r.update(status="SL" if hit_sl and r["be_moved"] != "ja" else ("BE" if hit_sl else "TP"),
+                r.update(status="SL" if hit_sl and not moved else ("BE" if hit_sl else "TP"),
                          exit_time_utc=str(ts), exit_price=fmt(px), r=f"{rr:.2f}",
                          pnl_usd=f"{rr * float(r['risk_usd']):.2f}" if r["decision"] in TAKEN else "0")
                 log(f"Trade {r['id']} {sym} ({r['side']}, {r['decision']}) beendet: {r['status']} {rr:+.2f}R")
@@ -553,10 +568,11 @@ def update_open(rows, data):
                     notify(f"{'🟢' if rr > 0 else '🔴' if rr < 0 else '⚪'} Trade {r['id']} {sym} {r['side']} "
                            f"({how}): {r['status']} {rr:+.2f}R")
                 break
-            if CFG["beR"] > 0 and r["be_moved"] != "ja":
+            if CFG["beR"] > 0 and not moved:
                 fav = (k.high - e) if side == 1 else (e - k.low)
                 if fav >= CFG["beR"] * orig_risk:
-                    sl = e; r["sl"] = fmt(e); r["be_moved"] = "ja"
+                    sl, moved = e, True
+                    r["sl"] = fmt(e); r["be_moved"] = f"ja {ts}"
     return rows
 
 
